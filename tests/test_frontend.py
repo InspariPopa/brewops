@@ -33,6 +33,14 @@ def test_index_served(db):
     assert "Log maintenance" in r.text
 
 
+def test_date_filter_controls_present(db):
+    r = request(get_app(), "GET", "/")
+    for element_id in ("filter-start", "filter-end", "timeline-empty", "total-brews-label"):
+        assert f'id="{element_id}"' in r.text
+    js = request(get_app(), "GET", "/app.js")
+    assert "filter-start" in js.text
+
+
 def test_static_assets_served(db):
     js = request(get_app(), "GET", "/app.js")
     assert js.status == 200

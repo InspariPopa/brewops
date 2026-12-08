@@ -52,6 +52,66 @@ def test_stats_math(conn):
     assert per_day == {"2026-06-01": 2, "2026-06-02": 2}
 
 
+def _seed_range(conn):
+    insert_brew(conn, 1, "espresso", "2026-06-01 08:00:00", 27.5, 92.0, "csv")
+    insert_brew(conn, 1, "espresso", "2026-06-01 23:59:59", 26.0, 91.5, "csv")
+    insert_brew(conn, 2, "latte", "2026-06-02 00:00:00", 44.0, 88.0, "csv")
+    insert_brew(conn, 3, "lungo", "2026-06-03 11:00:00", 38.0, 90.0, "manual")
+    conn.commit()
+
+
+def test_stats_range_bounds(conn):
+    _seed_range(conn)
+    assert get_stats(conn)["total_brews"] == 4
+    assert get_stats(conn, start="2026-06-02")["total_brews"] == 2
+    assert get_stats(conn, end="2026-06-01")["total_brews"] == 2
+    assert get_stats(conn, start="2026-06-02", end="2026-06-02")["total_brews"] == 1
+    # end day is inclusive up to 23:59:59; next day's 00:00:00 is out
+    stats = get_stats(conn, start="2026-06-01", end="2026-06-01")
+    assert stats["total_brews"] == 2
+    assert stats["per_day"] == [{"day": "2026-06-01", "count": 2}]
+
+
+def test_stats_range_per_drink_and_per_day(conn):
+    _seed_range(conn)
+    stats = get_stats(conn, start="2026-06-02", end="2026-06-03")
+    per_drink = {d["name"]: d["count"] for d in stats["per_drink"]}
+    assert per_drink["espresso"] == 0
+    assert per_drink["latte"] == 1
+    assert per_drink["lungo"] == 1
+    assert {d["day"]: d["count"] for d in stats["per_day"]} == {
+        "2026-06-02": 1,
+        "2026-06-03": 1,
+    }
+
+
+def test_stats_empty_range_keeps_all_drinks(conn):
+    _seed_range(conn)
+    stats = get_stats(conn, start="2026-07-01", end="2026-07-31")
+    assert stats["total_brews"] == 0
+    assert stats["per_day"] == []
+    assert len(stats["per_drink"]) == 6
+    assert all(d["count"] == 0 for d in stats["per_drink"])
+
+
+def test_machine_health_range(conn):
+    _seed_range(conn)
+    insert_maintenance(conn, 1, "descale", "2026-06-04 08:00:00")
+    conn.commit()
+    health = get_machine_health(conn, 1, start="2026-06-02", end="2026-06-30")
+    assert health["brew_count"] == 0
+    assert health["specialty"] is None
+    assert health["specialty_count"] == 0
+    # current-state fields ignore the range
+    assert health["last_brew"] == "2026-06-01 23:59:59"
+    assert health["last_maintenance"]["type"] == "descale"
+
+    health = get_machine_health(conn, 1, start="2026-06-01", end="2026-06-01")
+    assert health["brew_count"] == 2
+    assert health["specialty"] == "Espresso"
+    assert health["specialty_count"] == 2
+
+
 def test_machine_health(conn):
     insert_brew(conn, 4, "espresso", "2026-06-01 08:00:00", 27.0, 92.0, "csv")
     insert_maintenance(conn, 4, "descale", "2026-06-03 18:00:00", note="quarterly descale")

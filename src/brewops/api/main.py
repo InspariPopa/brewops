@@ -54,6 +54,28 @@ def parse_timestamp(value: str) -> str:
     return ts.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _parse_date(value: str | None, name: str) -> str | None:
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value.strip(), "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(
+            400, f"unparsable {name} date {value!r} (expected YYYY-MM-DD)"
+        ) from None
+
+
+def date_range(
+    start: str | None = None, end: str | None = None
+) -> tuple[str | None, str | None]:
+    """Optional inclusive date-range filter from ?start=YYYY-MM-DD&end=YYYY-MM-DD."""
+    start_date = _parse_date(start, "start")
+    end_date = _parse_date(end, "end")
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(400, "start date is after end date")
+    return start_date, end_date
+
+
 class BrewIn(BaseModel):
     machine_id: int
     drink_type: str
@@ -71,8 +93,11 @@ class MaintenanceIn(BaseModel):
 
 
 @app.get("/api/stats")
-def stats(conn: sqlite3.Connection = Depends(get_db)):
-    return queries.get_stats(conn)
+def stats(
+    rng: tuple[str | None, str | None] = Depends(date_range),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    return queries.get_stats(conn, *rng)
 
 
 @app.get("/api/machines")
@@ -81,8 +106,12 @@ def machines(conn: sqlite3.Connection = Depends(get_db)):
 
 
 @app.get("/api/machines/{machine_id}")
-def machine_health(machine_id: int, conn: sqlite3.Connection = Depends(get_db)):
-    health = queries.get_machine_health(conn, machine_id)
+def machine_health(
+    machine_id: int,
+    rng: tuple[str | None, str | None] = Depends(date_range),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    health = queries.get_machine_health(conn, machine_id, *rng)
     if health is None:
         raise HTTPException(404, f"no machine with id {machine_id}")
     return health

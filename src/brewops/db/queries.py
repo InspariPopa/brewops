@@ -65,59 +65,107 @@ def insert_maintenance(
     return cur.lastrowid
 
 
-def get_stats(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Dashboard numbers: totals, per-drink, per-day."""
-    total = conn.execute("SELECT COUNT(*) AS n FROM brew_events").fetchone()["n"]
+def _range_clauses(
+    column: str, start: str | None, end: str | None
+) -> tuple[list[str], list[str]]:
+    """SQL conditions + params restricting `column` to start..end (YYYY-MM-DD, inclusive).
+
+    Timestamps are 'YYYY-MM-DD HH:MM:SS' text, so plain string comparison is
+    correct and keeps the timestamp index usable. The end day is included by
+    comparing against the *next* day, exclusive.
+    """
+    clauses: list[str] = []
+    params: list[str] = []
+    if start:
+        clauses.append(f"{column} >= ?")
+        params.append(start)
+    if end:
+        clauses.append(f"{column} < date(?, '+1 day')")
+        params.append(end)
+    return clauses, params
+
+
+def get_stats(
+    conn: sqlite3.Connection, start: str | None = None, end: str | None = None
+) -> dict[str, Any]:
+    """Dashboard numbers: totals, per-drink, per-day. start/end optional, inclusive."""
+    clauses, params = _range_clauses("timestamp", start, end)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    total = conn.execute(
+        f"SELECT COUNT(*) AS n FROM brew_events {where}", params
+    ).fetchone()["n"]
+
+    # The range goes in the JOIN's ON clause (not WHERE) so drinks with no
+    # brews in the range still appear with count 0.
+    join_clauses, join_params = _range_clauses("be.timestamp", start, end)
+    join_extra = "".join(f" AND {c}" for c in join_clauses)
     per_drink = [
         dict(r)
         for r in conn.execute(
-            """
+            f"""
             SELECT dt.name, dt.label, COUNT(be.id) AS count
             FROM drink_types dt
-            LEFT JOIN brew_events be ON be.drink_type = dt.name
+            LEFT JOIN brew_events be ON be.drink_type = dt.name{join_extra}
             GROUP BY dt.id
             ORDER BY dt.id
-            """
+            """,
+            join_params,
         )
     ]
     per_day = [
         dict(r)
         for r in conn.execute(
-            """
+            f"""
             SELECT DATE(timestamp) AS day, COUNT(*) AS count
             FROM brew_events
+            {where}
             GROUP BY DATE(timestamp)
             ORDER BY day
-            """
+            """,
+            params,
         )
     ]
     return {"total_brews": total, "per_drink": per_drink, "per_day": per_day}
 
 
-def get_machine_health(conn: sqlite3.Connection, machine_id: int) -> dict[str, Any] | None:
-    """Machine card: brew activity plus maintenance history."""
+def get_machine_health(
+    conn: sqlite3.Connection,
+    machine_id: int,
+    start: str | None = None,
+    end: str | None = None,
+) -> dict[str, Any] | None:
+    """Machine card: brew activity plus maintenance history.
+
+    start/end (YYYY-MM-DD, inclusive) restrict only brew_count and the specialty;
+    last_brew, maintenance and errors describe current state and stay unfiltered.
+    """
     machine = get_machine(conn, machine_id)
     if machine is None:
         return None
-    brews = conn.execute(
-        """
-        SELECT COUNT(*) AS count, MAX(timestamp) AS last_brew
-        FROM brew_events WHERE machine_id = ?
-        """,
+    last_brew = conn.execute(
+        "SELECT MAX(timestamp) AS last_brew FROM brew_events WHERE machine_id = ?",
         (machine_id,),
-    ).fetchone()
+    ).fetchone()["last_brew"]
+    count_clauses, count_params = _range_clauses("timestamp", start, end)
+    count_extra = "".join(f" AND {c}" for c in count_clauses)
+    brew_count = conn.execute(
+        f"SELECT COUNT(*) AS n FROM brew_events WHERE machine_id = ?{count_extra}",
+        [machine_id, *count_params],
+    ).fetchone()["n"]
     # Specialty = most-brewed drink; ties break on drink key alphabetically.
+    top_clauses, top_params = _range_clauses("be.timestamp", start, end)
+    top_extra = "".join(f" AND {c}" for c in top_clauses)
     top_drink = conn.execute(
-        """
+        f"""
         SELECT dt.label, COUNT(*) AS n
         FROM brew_events be
         JOIN drink_types dt ON dt.name = be.drink_type
-        WHERE be.machine_id = ?
+        WHERE be.machine_id = ?{top_extra}
         GROUP BY dt.id
         ORDER BY COUNT(*) DESC, dt.name
         LIMIT 1
         """,
-        (machine_id,),
+        [machine_id, *top_params],
     ).fetchone()
     last_maintenance = conn.execute(
         """
@@ -151,8 +199,8 @@ def get_machine_health(conn: sqlite3.Connection, machine_id: int) -> dict[str, A
         )
     ]
     return machine | {
-        "brew_count": brews["count"],
-        "last_brew": brews["last_brew"],
+        "brew_count": brew_count,
+        "last_brew": last_brew,
         "specialty": top_drink["label"] if top_drink else None,
         "specialty_count": top_drink["n"] if top_drink else 0,
         "brews_since_maintenance": since_maintenance,

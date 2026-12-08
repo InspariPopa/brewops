@@ -26,13 +26,39 @@ function renderDrinkBars(perDrink) {
   }
 }
 
-function renderTimeline(perDay) {
+const MAX_FILL_DAYS = 366;
+
+// Every calendar day from `first` to `last` (YYYY-MM-DD, inclusive), using the
+// server's count or 0. UTC arithmetic keeps DST from skipping or repeating days.
+function fillDays(perDay, first, last) {
+  const counts = new Map(perDay.map((d) => [d.day, d.count]));
+  const parse = (s) => {
+    const [y, m, d] = s.split("-").map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  const dayMs = 24 * 60 * 60 * 1000;
+  const days = [];
+  for (let t = parse(first); t <= parse(last); t += dayMs) {
+    const key = new Date(t).toISOString().slice(0, 10);
+    days.push({ day: key, count: counts.get(key) || 0 });
+  }
+  return days;
+}
+
+function renderTimeline(perDay, range) {
   const svg = document.getElementById("timeline");
   svg.innerHTML = "";
   if (perDay.length === 0) return;
+  // Show days with no brews as zero-height bars so bars sit at their real calendar position.
+  const first = (range && range.start) || perDay[0].day;
+  const last = (range && range.end) || perDay[perDay.length - 1].day;
+  const spanDays = (Date.parse(last) - Date.parse(first)) / 86400000 + 1;
+  if (spanDays >= 1 && spanDays <= MAX_FILL_DAYS) {
+    perDay = fillDays(perDay, first, last);
+  }
   const width = 600;
   const height = 130;
-  const max = Math.max(...perDay.map((d) => d.count));
+  const max = Math.max(1, ...perDay.map((d) => d.count));
   const barWidth = width / perDay.length;
   perDay.forEach((day, i) => {
     const barHeight = (day.count / max) * (height - 10);
@@ -49,7 +75,7 @@ function renderTimeline(perDay) {
   });
 }
 
-function renderMachineCards(healths) {
+function renderMachineCards(healths, filtered) {
   const container = document.getElementById("machine-cards");
   container.innerHTML = "";
   for (const m of healths) {
@@ -60,7 +86,9 @@ function renderMachineCards(healths) {
       : "none on record";
     const specialty = m.specialty
       ? `${m.specialty} ${Math.round((m.specialty_count / m.brew_count) * 100)}% (${m.specialty_count})`
-      : "No brews yet";
+      : filtered
+        ? "No brews in range"
+        : "No brews yet";
     const sinceMaintenance =
       m.brews_since_maintenance === null ? "" : ` · ${m.brews_since_maintenance} since last maintenance`;
     const errors = m.recent_errors.length
@@ -72,7 +100,7 @@ function renderMachineCards(healths) {
       <h3>${m.name}</h3>
       <p class="badge">${m.has_telemetry ? "telemetry" : "manual log"}</p>
       <p>Specialty: ${specialty}</p>
-      <p>${m.brew_count} total brews${sinceMaintenance}</p>
+      <p>${m.brew_count} ${filtered ? "brews in range" : "total brews"}${sinceMaintenance}</p>
       <p>Last brew: ${m.last_brew ? m.last_brew.slice(0, 16) : "never"}</p>
       <p>Last maintenance: ${maintenance}</p>
       ${errors}`;
@@ -80,18 +108,98 @@ function renderMachineCards(healths) {
   }
 }
 
+// ---- date-range filter ----
+// The two date inputs are the single source of truth for the current range.
+
+function getRange() {
+  return {
+    start: document.getElementById("filter-start").value || null,
+    end: document.getElementById("filter-end").value || null,
+  };
+}
+
+function rangeQuery(range) {
+  const params = new URLSearchParams();
+  if (range.start) params.set("start", range.start);
+  if (range.end) params.set("end", range.end);
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+// YYYY-MM-DD in local time (toISOString alone would give the UTC date).
+function localDateString(date) {
+  const local = new Date(date);
+  local.setMinutes(local.getMinutes() - local.getTimezoneOffset());
+  return local.toISOString().slice(0, 10);
+}
+
+let dashboardRequestId = 0;
+
 async function loadDashboard() {
-  const stats = await fetchJSON("/api/stats");
+  const requestId = ++dashboardRequestId;
+  const range = getRange();
+  const query = rangeQuery(range);
+  const filtered = query !== "";
+
+  const stats = await fetchJSON(`/api/stats${query}`);
+  const machines = await fetchJSON("/api/machines");
+  const healths = await Promise.all(
+    machines.map((m) => fetchJSON(`/api/machines/${m.id}${query}`))
+  );
+  // A newer load started while we were waiting: let it render instead.
+  if (requestId !== dashboardRequestId) return;
+
   document.getElementById("total-brews").textContent = stats.total_brews;
+  document.getElementById("total-brews-label").textContent = filtered
+    ? "brews in range"
+    : "brews total";
   const lastDay = stats.per_day[stats.per_day.length - 1];
   document.getElementById("brews-today").textContent = lastDay ? lastDay.count : 0;
   renderDrinkBars(stats.per_drink);
-  renderTimeline(stats.per_day);
+  renderTimeline(stats.per_day, range);
+  document.getElementById("timeline-empty").hidden = stats.total_brews !== 0;
 
-  const machines = await fetchJSON("/api/machines");
   document.getElementById("machine-count").textContent = machines.length;
-  const healths = await Promise.all(machines.map((m) => fetchJSON(`/api/machines/${m.id}`)));
-  renderMachineCards(healths);
+  renderMachineCards(healths, filtered);
+}
+
+function showFilterMessage(text) {
+  const message = document.getElementById("filter-message");
+  message.textContent = text;
+  message.className = text ? "message error" : "message";
+}
+
+function applyFilter() {
+  showFilterMessage("");
+  const { start, end } = getRange();
+  if (start && end && start > end) {
+    showFilterMessage("“From” is after “To”.");
+    return; // keep the previous numbers on screen
+  }
+  loadDashboard().catch((error) => showFilterMessage(error.message));
+}
+
+function setupFilter() {
+  const startInput = document.getElementById("filter-start");
+  const endInput = document.getElementById("filter-end");
+  startInput.addEventListener("change", applyFilter);
+  endInput.addEventListener("change", applyFilter);
+  for (const button of document.querySelectorAll("[data-preset]")) {
+    button.addEventListener("click", () => {
+      const preset = button.dataset.preset;
+      if (preset === "all") {
+        startInput.value = "";
+        endInput.value = "";
+      } else {
+        const days = Number(preset);
+        const first = new Date();
+        first.setDate(first.getDate() - (days - 1));
+        startInput.value = localDateString(first);
+        endInput.value = localDateString(new Date());
+      }
+      applyFilter();
+    });
+  }
 }
 
 // ---- forms ----
@@ -159,6 +267,7 @@ async function submitForm(event, url, messageId, buildPayload) {
   }
 }
 
+setupFilter();
 loadDashboard().catch((error) => {
   document.getElementById("total-brews").textContent = "!";
   console.error("Dashboard failed to load:", error);

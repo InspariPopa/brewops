@@ -36,6 +36,59 @@ def test_stats(db):
     }
 
 
+def test_stats_date_range(db):
+    stats = request(app, "GET", "/api/stats?start=2026-06-02").json()
+    assert stats["total_brews"] == 1
+    assert stats["per_day"] == [{"day": "2026-06-02", "count": 1}]
+    per_drink = {d["name"]: d["count"] for d in stats["per_drink"]}
+    assert per_drink["espresso"] == 0
+    assert per_drink["latte"] == 1
+
+    # end day is inclusive for the whole day (09:00 included)
+    assert request(app, "GET", "/api/stats?end=2026-06-01").json()["total_brews"] == 2
+    one_day = "/api/stats?start=2026-06-01&end=2026-06-01"
+    assert request(app, "GET", one_day).json()["total_brews"] == 2
+    # empty parameter means "not provided"
+    assert request(app, "GET", "/api/stats?start=").json()["total_brews"] == 3
+
+
+def test_stats_empty_range(db):
+    r = request(app, "GET", "/api/stats?start=2026-07-01&end=2026-07-31")
+    assert r.status == 200
+    stats = r.json()
+    assert stats["total_brews"] == 0
+    assert stats["per_day"] == []
+    assert len(stats["per_drink"]) == 6
+    assert all(d["count"] == 0 for d in stats["per_drink"])
+
+
+@pytest.mark.parametrize(
+    "query,fragment",
+    [
+        ("start=2026-06-02&end=2026-06-01", "after"),
+        ("start=banana", "unparsable"),
+        ("end=2026-02-30", "unparsable"),
+    ],
+)
+def test_stats_bad_range(db, query, fragment):
+    r = request(app, "GET", f"/api/stats?{query}")
+    assert r.status == 400
+    assert fragment in r.json()["detail"]
+
+
+def test_machine_health_date_range(db):
+    r = request(app, "GET", "/api/machines/1?start=2026-06-02")
+    assert r.status == 200
+    health = r.json()
+    assert health["brew_count"] == 0
+    assert health["specialty"] is None
+    assert health["last_brew"] == "2026-06-01 09:00:00"
+    assert health["last_maintenance"]["type"] == "descale"
+
+    assert request(app, "GET", "/api/machines/1?start=2026-06-02&end=2026-06-01").status == 400
+    assert request(app, "GET", "/api/machines/999?start=2026-06-01").status == 404
+
+
 def test_machines_list_and_health(db):
     r = request(app, "GET", "/api/machines")
     assert r.status == 200
