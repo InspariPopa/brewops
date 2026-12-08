@@ -77,6 +77,18 @@ def test_machine_health_specialty(conn):
     assert get_machine_health(conn, 1)["specialty"] == "Espresso"
     assert get_machine_health(conn, 2)["specialty"] == "Espresso"
     assert get_machine_health(conn, 3)["specialty"] is None
+    assert get_machine_health(conn, 1)["specialty_count"] == 2
+
+
+def test_brews_since_maintenance(conn):
+    insert_brew(conn, 1, "espresso", "2026-06-01 08:00:00", 27.0, 92.0, "csv")
+    insert_maintenance(conn, 1, "descale", "2026-06-02 08:00:00")
+    insert_brew(conn, 1, "espresso", "2026-06-03 08:00:00", 27.0, 92.0, "csv")
+    insert_brew(conn, 1, "latte", "2026-06-03T09:00", 44.0, 88.0, "manual")
+    conn.commit()
+
+    assert get_machine_health(conn, 1)["brews_since_maintenance"] == 2
+    assert get_machine_health(conn, 2)["brews_since_maintenance"] is None
 
 
 def test_machine_health_unknown_machine(conn):
