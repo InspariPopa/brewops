@@ -59,6 +59,8 @@ DRINK_TYPES = [
     ("latte", "Latte"),
     ("americano", "Americano"),
     ("hot_water", "Hot water"),
+    ("chocoespresso", "Choco espresso"),
+    ("flat_white", "Flat White"),
 ]
 
 
