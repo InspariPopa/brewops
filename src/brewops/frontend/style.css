@@ -392,6 +392,10 @@ main {
   fill: var(--brass);
 }
 
+.timeline-gap {
+  fill: var(--line);
+}
+
 /* ---- machine cards: ceramic tiles with a severity stripe ---- */
 .cards {
   display: grid;

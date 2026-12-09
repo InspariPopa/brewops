@@ -27,6 +27,30 @@ function renderDrinkBars(perDrink) {
 }
 
 const MAX_FILL_DAYS = 366;
+const MAX_GAP_DAYS = 14;
+const GAP_SLOTS = 3;
+
+// Replace each run of more than MAX_GAP_DAYS empty days between two active days with a
+// single gap slot, so a long quiet stretch can't squeeze the real data into a corner.
+function collapseGaps(days) {
+  const items = [];
+  let i = 0;
+  while (i < days.length) {
+    if (days[i].count === 0) {
+      let j = i;
+      while (j < days.length && days[j].count === 0) j++;
+      const interior = i > 0 && j < days.length;
+      if (interior && j - i > MAX_GAP_DAYS) {
+        items.push({ gap: true, from: days[i].day, to: days[j - 1].day, days: j - i });
+        i = j;
+        continue;
+      }
+    }
+    items.push(days[i]);
+    i++;
+  }
+  return items;
+}
 
 // Every calendar day from `first` to `last` (YYYY-MM-DD, inclusive), using the
 // server's count or 0. UTC arithmetic keeps DST from skipping or repeating days.
@@ -59,17 +83,31 @@ function renderTimeline(perDay, range) {
   const width = 600;
   const height = 130;
   const max = Math.max(1, ...perDay.map((d) => d.count));
-  const barWidth = width / perDay.length;
-  perDay.forEach((day, i) => {
-    const barHeight = (day.count / max) * (height - 10);
+  const items = collapseGaps(perDay);
+  const slots = items.reduce((n, d) => n + (d.gap ? GAP_SLOTS : 1), 0);
+  const barWidth = width / slots;
+  let x = 0;
+  items.forEach((day) => {
     const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-    rect.setAttribute("x", i * barWidth);
-    rect.setAttribute("y", height - barHeight);
-    rect.setAttribute("width", Math.max(0.5, barWidth - 0.6));
-    rect.setAttribute("height", barHeight);
-    rect.setAttribute("class", "timeline-bar");
     const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-    title.textContent = `${day.day}: ${day.count} brews`;
+    if (day.gap) {
+      rect.setAttribute("x", x + barWidth * (GAP_SLOTS / 2) - 0.5);
+      rect.setAttribute("y", 0);
+      rect.setAttribute("width", 1);
+      rect.setAttribute("height", height);
+      rect.setAttribute("class", "timeline-gap");
+      title.textContent = `${day.from} to ${day.to}: no brews (${day.days} days)`;
+      x += barWidth * GAP_SLOTS;
+    } else {
+      const barHeight = (day.count / max) * (height - 10);
+      rect.setAttribute("x", x);
+      rect.setAttribute("y", height - barHeight);
+      rect.setAttribute("width", Math.max(0.5, barWidth - 0.6));
+      rect.setAttribute("height", barHeight);
+      rect.setAttribute("class", "timeline-bar");
+      title.textContent = `${day.day}: ${day.count} brews`;
+      x += barWidth;
+    }
     rect.appendChild(title);
     svg.appendChild(rect);
   });
