@@ -3,7 +3,7 @@ import pytest
 from brewops.api.main import app
 from brewops.db.connection import connect
 from brewops.db.queries import insert_brew, insert_maintenance
-from brewops.db.schema import init_db
+from brewops.db.schema import DRINK_TYPES, init_db
 
 from asgi_client import request
 
@@ -58,7 +58,7 @@ def test_stats_empty_range(db):
     stats = r.json()
     assert stats["total_brews"] == 0
     assert stats["per_day"] == []
-    assert len(stats["per_drink"]) == 6
+    assert len(stats["per_drink"]) == len(DRINK_TYPES)
     assert all(d["count"] == 0 for d in stats["per_drink"])
 
 

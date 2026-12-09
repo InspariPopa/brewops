@@ -9,7 +9,7 @@ from brewops.db.queries import (
     insert_brew,
     insert_maintenance,
 )
-from brewops.db.schema import init_db, reset_db
+from brewops.db.schema import DRINK_TYPES, init_db, reset_db
 
 
 @pytest.fixture
@@ -24,7 +24,7 @@ def test_init_is_idempotent(conn):
     init_db(conn)
     init_db(conn)
     assert len(get_machines(conn)) == 4
-    assert len(get_drink_types(conn)) == 6
+    assert len(get_drink_types(conn)) == len(DRINK_TYPES)
 
 
 def test_reference_data_seeded(conn):
@@ -90,7 +90,7 @@ def test_stats_empty_range_keeps_all_drinks(conn):
     stats = get_stats(conn, start="2026-07-01", end="2026-07-31")
     assert stats["total_brews"] == 0
     assert stats["per_day"] == []
-    assert len(stats["per_drink"]) == 6
+    assert len(stats["per_drink"]) == len(DRINK_TYPES)
     assert all(d["count"] == 0 for d in stats["per_drink"])
 
 
